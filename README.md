@@ -223,6 +223,18 @@ https://github.com/DemoJ/dsh-notify#<40 位 commit sha>
 > `lib/toast.ps1` 不用重启（每次通知都是新进程）。改 `cordis.patch.yml` 里的
 > `config` 是热生效的。
 
+刚 clone 下来是没有 `node_modules` 的，跑 `test/harness.mjs` 前先让它能解析
+`@deepseek-ai/schemastery`，二选一：
+
+```powershell
+# A. 复用当前 profile 里已有那一份（不联网）
+New-Item -ItemType Junction -Path node_modules\@deepseek-ai\schemastery `
+  -Target "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\@deepseek-ai\schemastery"
+
+# B. 从 registry 装一份开发依赖
+pnpm add -D @deepseek-ai/schemastery
+```
+
 ---
 
 ## 配置
@@ -310,8 +322,9 @@ GitHub 地址不走 npm 镜像，是 pnpm 直接连接仓库的。插件管理�
 
 看插件页诊断，或让 Agent 用 `plugin_manager` 的 `list_plugins` /
 `cordis_inspect_query` 看 `include:dsh-notify` 这一行的 `fiberPhase`。
-常见原因是依赖解析不到（`@deepseek-ai/schemastery`）——它由 DSH 提供，
-本插件只声明 `peerDependencies`，正常情况下会复用运行中的那一份。
+常见原因是 `@deepseek-ai/schemastery` 解析不到——本插件只把它声明成
+`peerDependencies`（由 DSH 提供的那份），pnpm 会复用 profile 里已有的兼容版本
+或补装一份，正常情况下不该缺。
 
 ### 装了、也在跑，但通知不弹
 
