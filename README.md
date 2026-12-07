@@ -6,6 +6,31 @@ DSH（DeepSeek Harness）Host 插件：**需要你介入、或一轮跑完时，
 > Windows 走 WinRT Toast，macOS 走 `osascript`，Linux 走 `notify-send`。
 > 通知**标题只说状态**，细节进正文——扫一眼就知道要不要过去。
 
+装它只需要一个地址：
+
+```
+https://github.com/DemoJ/dsh-notify
+```
+
+---
+
+## 目录
+
+- [通知格式](#通知格式)
+- [触发时机分别监听哪个事件](#触发时机分别监听哪个事件)
+- [设计约束](#设计约束)
+- [安装](#安装)
+- [更新](#更新)
+- [卸载](#卸载)
+- [本地开发](#本地开发)
+- [配置](#配置)
+- [关于 appId](#关于-appid)
+- [自测](#自测)
+- [排查](#排查)
+- [两个踩过的 Windows 坑](#两个踩过的-windows-坑)
+- [从 0.2.0 升级](#从-020-升级)
+- [License](#license)
+
 ---
 
 ## 通知格式
@@ -59,6 +84,8 @@ DSH（DeepSeek Harness）Host 插件：**需要你介入、或一轮跑完时，
   也不写会话状态。
 - **不 inject 任何 Service。** 五个事件都是 Host 全局广播，插件只 `import`
   Node 内置模块 + schemastery，因此装载顺序不会成为失败点。
+- **纯 JS，没有构建步骤。** 从 GitHub 安装时不会触发 `prepare`/构建脚本，
+  因此**不需要** `allowBuilds` 批准，也就没有"装到一半卡在脚本审批"这一步。
 - **通知失败绝不影响对话。** 发送全程包在 try/catch 里；即使 `powershell.exe`
   起不来，工具调用和模型回复也照常。
 - **去重。** 同一 `callId` 在 `dedupeWindowMs`（默认 1500ms）内只通知一次。
@@ -70,147 +97,146 @@ DSH（DeepSeek Harness）Host 插件：**需要你介入、或一轮跑完时，
 
 ### 前置条件
 
-- DSH 桌面版（`%LOCALAPPDATA%\Programs\DeepSeek Harness`），profile 位于
-  `~/.dsh/profiles/desktop`（下面用 `$PROFILE` 指代你实际在用的那个）。
-- 用 Git Bash / PowerShell 都行；下面给 PowerShell。
+- DSH 桌面版 / Web（0.2.x 及以上），profile 里有 `plugin-manager`（随 `dsh-base` 提供）。
+- 本机能访问 GitHub：**Git 地址不经过 npm 镜像**，装的时候由 pnpm 直接去
+  `git ls-remote` + 下载仓库。走了代理的话，pnpm / git 的代理配置要能生效。
 
-### 第 1 步：克隆到 profile 目录下
+### 方式一：插件页粘贴地址（推荐）
 
-```powershell
-$PROFILE = "$env:USERPROFILE\.dsh\profiles\desktop"
-$PLUGIN  = "$PROFILE\plugins\dsh-notify"
+1. 侧栏进 **插件（Plugins）**。
+2. 点 **添加插件（Add plugin）**。
+3. 在「包名或地址」里粘贴：
 
-New-Item -ItemType Directory -Force -Path "$PROFILE\plugins" | Out-Null
-git clone https://github.com/DemoJ/dsh-notify.git $PLUGIN
+   ```
+   https://github.com/DemoJ/dsh-notify
+   ```
+
+4. 确认后等它跑完。对话框会显示 pnpm 的输出；成功后这个组合包出现在列表里
+   并**默认启用**。
+
+装上的 bundle 会带着本地化的标题、描述和图标出现在插件页，
+行状态是 `active` 就说明插件真的在跑了。
+
+### 方式二：让 Agent 装
+
+直接说：
+
+> 装一下 `https://github.com/DemoJ/dsh-notify`
+
+Agent 会调 `plugin_manager` 的 `install_bundle`，`target` 就是那个地址。
+两者走的是同一套安装逻辑，结果一样。
+
+### 装完 profile 里发生了什么
+
+插件管理器把 spec 交给 pnpm，在 profile 目录里装成一条 Git 依赖，
+并把这个组合包加进选择列表。大致是：
+
+```jsonc
+// ~/.dsh/profiles/desktop/package.json
+{
+  "dependencies": {
+    "dsh-notify": "github:DemoJ/dsh-notify"   // 你输入的形式，pnpm 可能规范化
+  },
+  "dsh": {
+    "profile": {
+      "bundles": [ ..., "dsh-notify" ]         // 安装成功后追加，默认启用
+    }
+  }
+}
 ```
 
-> **为什么要放在 profile 目录下面？**
-> 插件 `import` 了 `@deepseek-ai/schemastery`（用来导出配置校验 schema）。
-> Node 解析软链接时会先取 realpath，再从**源码目录**向上找 `node_modules`。
-> profile 是 pnpm 的 `hoisted` 布局，`$PROFILE\node_modules\@deepseek-ai\schemastery`
-> 本来就在；把插件放在 profile 下面，向上查找自然命中，**一个联接都不用建**。
-> 如果你非要克隆到别处，见文末「克隆到任意位置」。
+`pnpm-lock.yaml` 会把分支解析成**具体 commit**——所以"装过一次"是钉死在某个
+commit 上的，不会自己漂。这也是下一节「更新」的来历。
 
-### 第 2 步：让 loader 能用包名解析到它
+**不要在 profile 里手写这些文件。** 安装、卸载、换版本都交给插件页/插件管理器，
+它们会同时处理 `node_modules`、lockfile 和选择列表，失败还会回滚。
 
-```powershell
-New-Item -ItemType Junction -Path "$PROFILE\node_modules\dsh-notify" -Target $PLUGIN
-```
+### 为什么它必须是一个 bundle
 
-### 第 3 步：在 patch 层挂载
-
-编辑 `$PROFILE\cordis.patch.yml`，在末尾追加：
-
-```yaml
-- insert:
-    - id: dsh-notify
-      name: 'dsh-notify'
-      config:
-        debug: true
-```
-
-`id` 建议显式写：不写的话这条会是个匿名 hash，插件管理器无法寻址。
-
-**这一步改完是热生效的，不用重启。** 保存后几秒内插件就会挂上（可以在
-「设置 → 插件清单」里看到 `include:dsh-notify`，或者查下面的验证方法）。
-
-### 第 4 步（推荐）：写进 profile manifest，避免被 pnpm 剪掉
-
-`node_modules` 里的联接是手工建的，将来在这个 profile 里跑 `pnpm install`
-时可能被当成多余条目清掉。把依赖正式声明一下就不会：
-
-`$PROFILE\package.json` 的 `dependencies` 里加一行：
+`package.json` 里声明了：
 
 ```json
-"dsh-notify": "link:C:/Users/你的用户名/.dsh/profiles/desktop/plugins/dsh-notify"
+"dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
 ```
 
-`$PROFILE\pnpm-lock.yaml` 的 `importers.` → `dependencies:` 下加对应三条
-（照抄同文件里其他 `link:` 条目的格式）：
+dsh 启动时读 `dsh.profile.bundles`，对每个包读它声明的 patch 文件，再把
+patch 叠加到 loader 树上。没有这个声明（或者 patch 文件没跟着包一起发出去），
+安装器会直接判成 `not-bundle` / 读不到 patch，装完也会被撤回。
 
-```yaml
-      dsh-notify:
-        specifier: link:C:/Users/你的用户名/.dsh/profiles/desktop/plugins/dsh-notify
-        version: link:../../plugins/dsh-notify
-```
-
-两个文件必须一致，否则将来 `pnpm install --frozen-lockfile` 会失败。
-
-### 验证装好了
-
-```powershell
-# 1) 模块能否从 profile 解析
-node -e "import('dsh-notify').then(m => console.log(m.name, m.Config({}).questions))"
-#    期望输出: dsh-notify true
-
-# 2) 宿主真的挂上了
-#    设置 → 插件清单，应能看到 include:dsh-notify 且 fiberPhase = active
-
-# 3) 端到端弹一条真通知
-node "$PLUGIN\test\toast-probe.mjs"
-```
+`cordis.patch.yml` 只声明"挂载哪个模块"，具体配置由 profile 自己的 patch 覆盖
+（用户层永远叠加在 bundle 层之后）。
 
 ---
 
 ## 更新
 
-```powershell
-cd "$env:USERPROFILE\.dsh\profiles\desktop\plugins\dsh-notify"
-git pull
+Git 依赖在 lockfile 里钉的是 commit，所以**"更新"= 用一个新的 spec 重装一次**。
+两种做法：
+
+**A. 卸载后重装（最省心）**
+
+插件页 → 该插件 → 卸载 → 再按上面的方式一装一次。会拿到仓库默认分支的最新 commit。
+
+**B. 用带 commit 的地址重装（不卸载）**
+
+```
+https://github.com/DemoJ/dsh-notify#<40 位 commit sha>
 ```
 
-拉完以后**要做什么，取决于改了什么**——这里有个必须知道的坑：
+带 `#<sha>` 的地址和已装的那条是不同的 spec，管理器会先把旧版本换掉再装。
 
-| 改了什么 | 生效方式 |
-| --- | --- |
-| `cordis.patch.yml` 里的 `config` | **热生效**，不用重启 |
-| `lib/*.js`（插件代码） | **必须重启 DSH** |
-| `lib/toast.ps1` | 下次通知就生效（每次都是新进程） |
+> 为什么不能直接再粘一次同样的地址？桌面版开着 HMR，管理器在装之前会拿 spec
+> 去对 profile 已声明的依赖：**同一个 spec 已经装过，就直接回 `already-installed`**。
+> 这是有意的保护——同一个地址意味着"装回同一个东西"，换 commit 才叫更新。
+>
+> 用 `#<sha>` 时 pin 到完整 40 位 sha 还有个额外好处：插件会把它标成可更新的
+> Git 组合包（`update: git`），以后能走插件页的「更新」。
 
-**为什么 `.js` 要重启**：Host 用的是 Node 的 ESM 模块缓存，**同一个文件路径只求值
-一次**，进程活着就一直复用旧模块。实测过：改完源码后即使改 `cordis.patch.yml`
-让整棵 loader 树重新 reconcile（连其他插件条目的 hash id 都变了），本插件的
-Config schema 仍然显示旧字段——证明拿到的是缓存里的同一个 module 实例。
-
-> 顺带一个技巧：如果你**同时改变了插件的路径**（比如换了克隆位置），
-> 解析出的 URL 变了就会自然重新 import，那一次不用重启。
-
-重启方式：关掉 DeepSeek Harness 再打开。会话是持久化的，会照常恢复。
+**装完要不要重启？** 第一次安装可以是热生效的；**替换已装版本后，新的 JS 模块
+代次需要重启 DSH 才能完全加载**。插件管理器会把它判断的结果写在返回里
+（`applied` / `restart-required`），照那个来就行。
 
 ---
 
 ## 卸载
 
-```powershell
-$PROFILE = "$env:USERPROFILE\.dsh\profiles\desktop"
-$PLUGIN  = "$PROFILE\plugins\dsh-notify"
+插件页 → 该插件 → **卸载**（会先取消选择、停掉插件，再 `pnpm remove`）。
 
-# 1) 从 patch 层摘掉：编辑 $PROFILE\cordis.patch.yml，删掉那段 - insert:（含 dsh-notify）
-#    保存后立即生效（fiber 会被 dispose，不再有任何监听器）
+命令行等价物是 `dsh plugin --profile <名字> ...`，但它只是把参数转发给 pnpm，
+不会改组合包选择列表——所以还是用插件页/插件管理器，别手工剪配置。
 
-# 2) 删掉 manifest 声明（如果你做过第 4 步）
-#    从 $PROFILE\package.json 的 dependencies 和 $PROFILE\pnpm-lock.yaml 的
-#    importers.dependencies 里各删掉 dsh-notify 那几行，保持两个文件一致
+---
 
-# 3) 删联接 —— 必须用 rmdir，不能用 Remove-Item -Recurse
-cmd /c rmdir "$PROFILE\node_modules\dsh-notify"
+## 本地开发
 
-# 4) 删源码
-Remove-Item $PLUGIN -Recurse -Force
-```
+改这个仓库的代码时，用本地目录装：
 
-> ⚠️ **删联接一定要用 `cmd /c rmdir`。**
-> `Remove-Item -Recurse` 会**顺着链接递归进去**，把目标目录的内容删掉。
-> 如果你按「克隆到任意位置」的方式装了、并且在插件目录里建过指向
-> `$PROFILE\node_modules\@deepseek-ai\` 的联接，用 `Remove-Item -Recurse`
-> 会直接把 profile 里的 schemastery 和 cordis 删掉，整个 DSH 都起不来。
-> `rmdir` 只摘链接本身，不碰目标。
+- 在插件页的「包名或地址」里填**绝对路径**，例如
+  `C:\Users\你\Desktop\code\dsh-notify`；
+- 或者让 Agent 把 `plugin_manager` 的 `install_bundle` 的 `target` 设成那个绝对路径。
 
-之后重启一次 DSH 即可（`lib/*.js` 已在内存里的那份会随进程消失）。
+本地目录安装是 `link:` 进 profile 的：**`files` 不生效**（它只影响 git/npm 打包），
+插件直接从源码目录加载，改完重启 DSH 就能看到新代码。这和从 GitHub 装的区别只在
+"从哪儿读文件"，代码路径和运行时行为一致。
+
+> `lib/*.js` 改完必须重启：Host 用 Node 的 ESM 模块缓存，同一个文件路径只求值一次。
+> `lib/toast.ps1` 不用重启（每次通知都是新进程）。改 `cordis.patch.yml` 里的
+> `config` 是热生效的。
 
 ---
 
 ## 配置
+
+配置不写在插件仓库里，而是写在 profile 的 `cordis.patch.yml` 里覆盖 bundle 层：
+
+```yaml
+- id: dsh-notify
+  config:
+    bodyPreviewChars: 90
+    sound: false
+```
+
+改完保存即热生效（HMR）。完整字段：
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
@@ -256,41 +282,45 @@ forked 不通知、提问文案、答案原样透传、畸形输入健壮性。
 
 ---
 
-## 关于「设置 → 插件」列表
+## 排查
 
-**它会以 bundle 的身份出现**（`package.json` 里声明了 `dsh.bundle.patch`，
-所以 dsh 启动时会把它当成一个 profile 层加载）。
+### 安装被拒：`not-bundle` / 读不到 patch
 
-但要注意这个页面是**配置界面**，不是运行时插件注册表：渲染的行来自客户端半边
-注册的 `plugins.item` slot（`dsh-client-ui-settings-*` 那一批）。本插件是**纯 Host
-插件**，没有 `dsh.client`，所以除了 bundle 那一栏之外不会有额外的配置行。
+安装器会在 pnpm 跑完之后读一遍包里的 `dsh.bundle.patch`。读不到就回滚，并报
+"declares no bundle" 或 "Cannot validate installed package … ENOENT … cordis.patch.yml"。
 
-要确认它在跑，看「插件清单」页（应能看到 `include:dsh-notify` 且
-`fiberPhase = active`），或用上面的验证方法。
+**根因几乎总是打包没带上 patch 文件**：从 GitHub 安装时 pnpm 会按 `package.json`
+的 `files` 把仓库打成包，`files` 里没列的运行时文件一个都不会进包。
+本仓库 0.2.0 的 `files` 只有 `"lib"`，于是 `cordis.patch.yml` 被漏掉——正是
+0.3.0 修掉的问题。自己写插件时记住：`files` 必须包含 patch、`locale/`、图标
+和所有运行时文件。
 
-## 排查：启动时报 `cannot resolve profile bundle`
+### 安装被拒：`already-installed`
 
-这个报错来自 `dsh-app-boot` 的 `resolveBundleDir()`——它遍历 `dsh.profile.bundles`，
-对每一项按 Node 的 node_modules 查找顺序探 `package.json`，全都找不到就抛这个错，
-该 bundle 会被记进 `skippedBundles` 并显示成异常。
+同一个 spec 已经装过了（见[更新](#更新)）。用 `#<sha>` 换 spec，或先卸载。
 
-按顺序检查：
+### 安装失败：`failedAt: spec-host` / 「无法访问 GitHub」
 
-1. **源码目录还在吗？** `Test-Path "$PLUGIN\package.json"`。
-   源码被删/被移动（比如放在会被清理的临时目录里）是最常见的原因。
-2. **`$PROFILE\node_modules\dsh-notify` 联接透过能读到 package.json 吗？**
-   ```powershell
-   Test-Path "$PROFILE\node_modules\dsh-notify\package.json"   # 必须是 True
-   ```
-   注意 `Test-Path` 只测目录**会返回 True 也说不定**——一个指向空目录的悬空联接
-   里没有任何东西，必须连 `package.json` 一起测。
-3. **`dsh.bundle.patch` 指向的文件在吗？** 见仓库根的 `cordis.patch.yml`。
-4. 不重启就能验证 bundle 层是否正常（跑的就是 dsh 自己的启动逻辑）：
-   ```powershell
-   $DSH = "$env:APPDATA\npm\node_modules\@deepseek-ai\dsh"
-   node -e "const{join}=require('node:path'),{pathToFileURL}=require('node:url');(async()=>{const m=await import(pathToFileURL(join(process.env.DSH,'node_modules/@deepseek-ai/dsh-app-boot/lib/index.js')).href);const x=await m.loadProfileDirectory('dsh', join(process.env.USERPROFILE,'.dsh/profiles/desktop'), join(process.env.DSH,'package.json'));console.log('skipped:', JSON.stringify(x.skippedBundles ?? []));})()"
-   ```
-   `skipped: []` 就说明启动时不会再有 bundle 报错。
+GitHub 地址不走 npm 镜像，是 pnpm 直接连接仓库的。插件管理器在启动 pnpm 前会先
+`git ls-remote` 探一次（默认 5 秒超时），网络不通会直接停在
+`step: 'check'`、profile 保持原样。检查本机能否 `git ls-remote https://github.com/DemoJ/dsh-notify.git`，
+以及 git/pnpm 的代理配置。
+
+### 装好了但插件页显示"未运行"
+
+看插件页诊断，或让 Agent 用 `plugin_manager` 的 `list_plugins` /
+`cordis_inspect_query` 看 `include:dsh-notify` 这一行的 `fiberPhase`。
+常见原因是依赖解析不到（`@deepseek-ai/schemastery`）——它由 DSH 提供，
+本插件只声明 `peerDependencies`，正常情况下会复用运行中的那一份。
+
+### 装了、也在跑，但通知不弹
+
+先在配置里把 `backend` 设成 `log`，看宿主日志里有没有 `[dsh-notify] ...`：
+
+- 有日志 → 通道问题，检查 `appId`（见上）和系统通知权限；
+- 没日志 → 事件没触发，确认 `debug: true` 后看 `~/.dsh/dsh-notify.log`。
+
+---
 
 ## 两个踩过的 Windows 坑
 
@@ -305,6 +335,27 @@ forked 不通知、提问文案、答案原样透传、畸形输入健壮性。
 标题和正文里是工具名、审批理由、错误信息等外部文本，进 XML 前统一用
 `[System.Security.SecurityElement]::Escape()` 转义，所以 `&`、`<`、引号都不会把
 toast 打挂。
+
+---
+
+## 从 0.2.0 升级
+
+0.2.0 只能手工装（克隆到 profile、建目录联接、手写 patch 层），而且它的
+`files` 少了 `cordis.patch.yml`，**从 GitHub 装会失败**。0.3.0 起是标准 bundle：
+
+| 改动 | 原因 |
+| --- | --- |
+| `files` 加上 `cordis.patch.yml`、`locale/*.json`、`icon.svg` | git/npm 安装按 `files` 打包，漏了就装不出可用的包 |
+| 新增 `locale/en.json`、`locale/zh.json`、`icon.svg` 并导出 | 插件页才能显示标题、描述和图标 |
+| `exports` 补上 `./cordis.patch.yml`、`./locale/*.json`、`./icon` | 与官方组合包一致的导出形态 |
+| `peerDependencies` 只留真正 `import` 的 `@deepseek-ai/schemastery` | 不再为没 import 的 `cordis` 拉一份副本 |
+
+如果你之前按旧 README 手工装过，迁移两步：
+
+1. 插件页卸载（或手工清掉 profile 里的 `link:` 依赖、`cordis.patch.yml` 的
+   `- insert:` 段和 `node_modules` 里的目录联接——**删联接用 `cmd /c rmdir`，
+   `Remove-Item -Recurse` 会顺着链接把目标目录清空**）。
+2. 按[安装](#安装)粘贴 GitHub 地址。
 
 ## License
 

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "System notifications",
+    "description": "Post a desktop notification when a tool waits for approval, a permission is denied, a question is waiting for you, or a turn ends. The title states the situation, the body carries the detail."
+  }
+}
