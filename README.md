@@ -22,7 +22,7 @@ https://github.com/DemoJ/dsh-notify
 - [安装](#安装)
 - [更新](#更新)
 - [卸载](#卸载)
-- [本地开发](#本地开发)
+- [改代码与发版](#改代码与发版)
 - [配置](#配置)
 - [关于 appId](#关于-appid)
 - [自测](#自测)
@@ -207,33 +207,21 @@ https://github.com/DemoJ/dsh-notify#<40 位 commit sha>
 
 ---
 
-## 本地开发
+## 改代码与发版
 
-改这个仓库的代码时，用本地目录装：
+这个仓库只以 GitHub 仓库的形式分发：**安装一律走 GitHub，没有"从本地目录装载"这种用法**。
+`package.json` 里只声明运行时真正需要的 `@deepseek-ai/schemastery`（peer），
+外加同一份开发依赖供自测使用。
 
-- 在插件页的「包名或地址」里填**绝对路径**，例如
-  `C:\Users\你\Desktop\code\dsh-notify`；
-- 或者让 Agent 把 `plugin_manager` 的 `install_bundle` 的 `target` 设成那个绝对路径。
+改完代码的流程只有三步：
 
-本地目录安装是 `link:` 进 profile 的：**`files` 不生效**（它只影响 git/npm 打包），
-插件直接从源码目录加载，改完重启 DSH 就能看到新代码。这和从 GitHub 装的区别只在
-"从哪儿读文件"，代码路径和运行时行为一致。
+1. 改 `lib/`、`locale/`、`icon.svg`（记得同步 `package.json` 的 `files`）；
+2. 提交并推送到 GitHub；
+3. 插件页用新 commit 重装，见[更新](#更新)。
 
-> `lib/*.js` 改完必须重启：Host 用 Node 的 ESM 模块缓存，同一个文件路径只求值一次。
-> `lib/toast.ps1` 不用重启（每次通知都是新进程）。改 `cordis.patch.yml` 里的
-> `config` 是热生效的。
-
-刚 clone 下来是没有 `node_modules` 的，跑 `test/harness.mjs` 前先让它能解析
-`@deepseek-ai/schemastery`，二选一：
-
-```powershell
-# A. 复用当前 profile 里已有那一份（不联网）
-New-Item -ItemType Junction -Path node_modules\@deepseek-ai\schemastery `
-  -Target "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\@deepseek-ai\schemastery"
-
-# B. 从 registry 装一份开发依赖
-pnpm add -D @deepseek-ai/schemastery
-```
+> 生效时机：`lib/*.js` 是 Host 侧模块，换 commit 重装后**需要重启 DSH** 才会加载
+> 新的 JS（Node 的 ESM 按路径缓存）。`lib/toast.ps1` 不用重启（每次通知都起新进程），
+> `cordis.patch.yml` 里的 `config` 是热生效的。
 
 ---
 
@@ -283,8 +271,9 @@ Windows 只显示**已注册的 AppUserModelID** 对应的通知。默认值 `co
 ## 自测
 
 ```powershell
-node test/harness.mjs      # 假的 ctx 驱动全部触发条件，逐条断言通知文案
-node test/toast-probe.mjs  # 真的发一条通知，验证端到端通道
+pnpm install                 # 只装开发依赖（@deepseek-ai/schemastery）
+pnpm test                    # = node test/harness.mjs，假的 ctx 驱动全部触发条件
+node test/toast-probe.mjs    # 真的发一条通知，验证端到端通道
 ```
 
 `test/harness.mjs` 全部用 `backend: 'log'`，不会弹任何东西，可以放心跑。
@@ -353,8 +342,8 @@ toast 打挂。
 
 ## 从 0.2.0 升级
 
-0.2.0 只能手工装（克隆到 profile、建目录联接、手写 patch 层），而且它的
-`files` 少了 `cordis.patch.yml`，**从 GitHub 装会失败**。0.3.0 起是标准 bundle：
+0.2.0 只能手工装，而且它的 `files` 少了 `cordis.patch.yml`，**从 GitHub 装会失败**。
+0.3.0 起是标准 bundle：
 
 | 改动 | 原因 |
 | --- | --- |
@@ -363,12 +352,8 @@ toast 打挂。
 | `exports` 补上 `./cordis.patch.yml`、`./locale/*.json`、`./icon` | 与官方组合包一致的导出形态 |
 | `peerDependencies` 只留真正 `import` 的 `@deepseek-ai/schemastery` | 不再为没 import 的 `cordis` 拉一份副本 |
 
-如果你之前按旧 README 手工装过，迁移两步：
-
-1. 插件页卸载（或手工清掉 profile 里的 `link:` 依赖、`cordis.patch.yml` 的
-   `- insert:` 段和 `node_modules` 里的目录联接——**删联接用 `cmd /c rmdir`，
-   `Remove-Item -Recurse` 会顺着链接把目标目录清空**）。
-2. 按[安装](#安装)粘贴 GitHub 地址。
+如果你机器上还留着 0.2.0 那种手工安装，**它不会自动消失**：先在插件页把它卸载掉，
+再按[安装](#安装)粘贴 GitHub 地址。0.3.0 起不再支持任何本地路径安装。
 
 ## License
 

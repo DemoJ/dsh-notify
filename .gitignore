@@ -1,5 +1,4 @@
-# 依赖目录：里面是指向 DSH profile 的目录联接，
-# 是本机专用的，绝不能提交。
+# 开发依赖（pnpm install 生成）；插件运行时从 GitHub 装进 profile，不在这个目录里
 node_modules/
 
 # 编辑器 / 系统
